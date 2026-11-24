@@ -56,6 +56,11 @@ class SocialRepository @Inject constructor(@ApplicationContext context: Context)
                     val result = runCatching { response.use {
                         val value = it.body?.string().orEmpty()
                         if (!it.isSuccessful) {
+                            if (path.startsWith("/rest/v1/rpc/circle_message_")) {
+                                val code = runCatching { JSONObject(value).optString("code") }.getOrDefault("")
+                                if (code == "42501") throw CircleMessageAccessException()
+                                if (code == "PGRST202") error("Messaging is not available on this server yet.")
+                            }
                             if (path.startsWith("/auth/v1/")) throw IllegalStateException(socialAuthErrorMessage(it.code, value))
                             val error = runCatching { JSONObject(value).optString("msg").ifBlank { JSONObject(value).optString("message").ifBlank { JSONObject(value).optString("error") } } }.getOrDefault("")
                             throw IllegalStateException(error.ifBlank { if (it.code == 401) "Your session expired. Sign in again." else "Could not connect. Please try again." }.take(250))
@@ -111,6 +116,17 @@ class SocialRepository @Inject constructor(@ApplicationContext context: Context)
         if (_account.value?.id != owner) throw kotlinx.coroutines.CancellationException("Account changed")
         return result
     }
+    internal suspend fun circleInbox(before: Long?): CircleInboxPage =
+        decodeCircleInbox(rpc("circle_message_inbox", JSONObject().put("p_before", before ?: JSONObject.NULL)))
+
+    internal suspend fun circleThread(peerId: String, before: Long?): CircleMessagePage =
+        decodeCircleThread(rpc("circle_message_thread", JSONObject()
+            .put("p_peer", peerId).put("p_before", before ?: JSONObject.NULL)))
+
+    internal suspend fun circleSend(peerId: String, clientId: String, body: String): CircleMessage =
+        decodeCircleMessage(rpc("circle_message_send", JSONObject()
+            .put("p_peer", peerId).put("p_client_id", clientId).put("p_body", body)))
+
     suspend fun setupProfile(username: String, displayName: String) {
         rpc("setup_profile", JSONObject().put("p_username", username.trim().lowercase()).put("p_display_name", displayName.trim()))
     }
