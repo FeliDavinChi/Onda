@@ -25,11 +25,14 @@ class SocialViewModel @Inject constructor(private val repository: SocialReposito
     val account = repository.account
     private val _state = MutableStateFlow(SocialUiState())
     val state = _state.asStateFlow()
+    private val messaging = CircleMessagingController(repository, viewModelScope)
+    val messagingState = messaging.state
     private var action: Job? = null
     private var generation = 0
     init {
         viewModelScope.launch { account.collectLatest { account ->
             generation++; action?.cancel(); action = null; _state.value = SocialUiState()
+            messaging.reset(account?.id)
             if (account != null) refresh()
         } }
     }
@@ -71,7 +74,19 @@ class SocialViewModel @Inject constructor(private val repository: SocialReposito
     private fun showConfirmationInstructions() {
         _state.update { it.copy(message = "Check your inbox and spam folder for a confirmation link. After confirming, return to Onda and sign in.") }
     }
-    fun signOut() { generation++; action?.cancel(); action = null; perform { repository.signOut() } }
+    fun signOut() {
+        generation++; action?.cancel(); action = null
+        messaging.reset()
+        perform { repository.signOut() }
+    }
+    fun openChat(peer: SocialPerson) = messaging.openChat(peer)
+    fun closeChat() = messaging.closeChat()
+    fun refreshInbox() = messaging.refreshInbox()
+    fun loadOlderInbox() = messaging.loadOlderInbox()
+    fun refreshChat() = messaging.refreshChat()
+    fun loadOlderMessages() = messaging.loadOlderMessages()
+    fun sendMessage(body: String) = messaging.sendMessage(body)
+    fun retryMessage() = messaging.retryMessage()
     fun setupProfile(username: String, name: String) = perform {
         repository.setupProfile(username, name); loadHome()
     }
@@ -79,7 +94,10 @@ class SocialViewModel @Inject constructor(private val repository: SocialReposito
         val people = repository.search(query); _state.update { it.copy(people = people) }
     }
     fun follow(person: SocialPerson) = perform {
-        invalidateRecommendations(); repository.follow(person.id, !person.following); loadHome(clearPeople = true)
+        invalidateRecommendations()
+        repository.follow(person.id, !person.following)
+        messaging.relationChanged(person, blocked = false)
+        loadHome(clearPeople = true)
     }
     fun influence(person: SocialPerson, enabled: Boolean) = perform {
         invalidateRecommendations(); repository.influence(person.id, enabled); loadHome(clearPeople = true)
@@ -88,10 +106,16 @@ class SocialViewModel @Inject constructor(private val repository: SocialReposito
         invalidateRecommendations(); repository.hide(person.id, hidden); loadHome(clearPeople = true)
     }
     fun block(person: SocialPerson) = perform {
-        invalidateRecommendations(); repository.block(person.id, true); loadHome(clearPeople = true)
+        invalidateRecommendations()
+        repository.block(person.id, true)
+        messaging.relationChanged(person, blocked = true)
+        loadHome(clearPeople = true)
     }
     fun unblock(person: SocialPerson) = perform {
-        invalidateRecommendations(); repository.block(person.id, false); loadHome(clearPeople = true)
+        invalidateRecommendations()
+        repository.block(person.id, false)
+        messaging.relationChanged(person, blocked = false)
+        loadHome(clearPeople = true)
     }
     fun preferences(value: SocialPreferences) = perform {
         invalidateRecommendations(); repository.setPreferences(value); loadHome(clearPeople = true)
