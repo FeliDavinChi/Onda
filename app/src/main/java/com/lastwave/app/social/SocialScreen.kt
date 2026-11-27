@@ -18,21 +18,43 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lastwave.app.ui.shell.FloatingNavDefaults
 import java.util.Locale
 
+private const val MESSAGES_SECTION = 4
+
 @Composable
 fun SocialScreen(viewModel: SocialViewModel = hiltViewModel()) {
     val account by viewModel.account.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val messaging by viewModel.messagingState.collectAsStateWithLifecycle()
     var section by rememberSaveable { mutableIntStateOf(0) }
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
-    val person = (state.home.following + state.people).firstOrNull { it.id == selectedId }
-    BackHandler(selectedId != null) { selectedId = null }
-    LaunchedEffect(account?.id) { selectedId = null; section = 0 }
+    var navigationAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    val accountId = account?.id
+    val hasProfile = accountId != null && state.home.profile?.id == accountId
+    val activeMessaging = messaging.takeIf { hasProfile && it.ownerId == accountId }
+    val chat = activeMessaging?.chat
+    val person = if (hasProfile) (state.home.following + state.people).firstOrNull { it.id == selectedId } else null
+    val showingInbox = hasProfile && person == null && section == MESSAGES_SECTION
+    val closeChat = {
+        viewModel.closeChat()
+        if (person == null) selectedId = null
+    }
+    BackHandler(chat != null || person != null) {
+        if (chat != null) closeChat() else selectedId = null
+    }
+    LaunchedEffect(accountId) {
+        if (accountId != navigationAccountId) {
+            navigationAccountId = accountId
+            selectedId = null
+            section = 0
+        }
+    }
     // Permission-bearing results are short-lived; a refresh invalidates them.
     LaunchedEffect(account?.id) {
         if (account != null) while (true) {
@@ -40,13 +62,35 @@ fun SocialScreen(viewModel: SocialViewModel = hiltViewModel()) {
             viewModel.refresh()
         }
     }
+    if (chat != null && accountId != null) {
+        key(accountId, chat.peer.id) {
+            CircleChatScreen(
+                chat = chat,
+                accountId = accountId,
+                onBack = closeChat,
+                onRefresh = viewModel::refreshChat,
+                onLoadOlder = viewModel::loadOlderMessages,
+                onSend = viewModel::sendMessage,
+                onRetrySend = viewModel::retryMessage,
+            )
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (person != null) person.displayName else "Your music circle", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-            if (account != null) IconButton(onClick = { viewModel.refresh() }, enabled = !state.loading) { Icon(Icons.Default.Refresh, "Refresh friends") }
+            Text(person?.displayName ?: "Your music circle", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (account != null) {
+                if (showingInbox) {
+                    IconButton(onClick = viewModel::refreshInbox, enabled = activeMessaging?.inboxLoading == false) { Icon(Icons.Default.Refresh, "Refresh messages") }
+                } else {
+                    IconButton(onClick = viewModel::refresh, enabled = !state.loading) { Icon(Icons.Default.Refresh, "Refresh friends") }
+                }
+            }
         }
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.message?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (!showingInbox) {
+            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.message?.let { Text(it, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
         when {
             !viewModel.configured -> Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text("Music brings people closer", style = MaterialTheme.typography.titleLarge)
@@ -64,7 +108,7 @@ fun SocialScreen(viewModel: SocialViewModel = hiltViewModel()) {
             state.home.profile == null -> ProfileEntry(state.loading, viewModel)
             person != null -> PersonDetail(person, state.loading, state.home.preferences, { selectedId = null }, viewModel)
             else -> {
-                val labels = listOf("Friends", "People", "For you", "Account")
+                val labels = listOf("Friends", "People", "For you", "Account", "Messages")
                 ScrollableTabRow(section, edgePadding = 16.dp) {
                     labels.forEachIndexed { index, label -> Tab(selected = section == index, onClick = { section = index }, text = { Text(label) }) }
                 }
@@ -73,6 +117,20 @@ fun SocialScreen(viewModel: SocialViewModel = hiltViewModel()) {
                     1 -> PeopleSearch(state.people, state.loading, { selectedId = it.id }, viewModel)
                     2 -> Recommendations(state, viewModel)
                     3 -> AccountPreferences(account!!.email, state, viewModel)
+                    MESSAGES_SECTION -> if (activeMessaging != null && accountId != null) {
+                        key(accountId) {
+                            CircleInbox(
+                                state = activeMessaging,
+                                accountId = accountId,
+                                onFindPeople = { section = 1 },
+                                onOpen = viewModel::openChat,
+                                onRefresh = viewModel::refreshInbox,
+                                onLoadOlder = viewModel::loadOlderInbox,
+                            )
+                        }
+                    } else {
+                        Text("Loading messages…", Modifier.padding(24.dp))
+                    }
                 }
             }
         }
@@ -149,6 +207,7 @@ private fun PersonDetail(person: SocialPerson, loading: Boolean, preferences: So
     LazyColumn(contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = FloatingNavDefaults.contentBottomPadding()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { TextButton(onBack) { Text("Back to your circle") }; Text("@${person.username}", style = MaterialTheme.typography.titleMedium) }
         item { Button({ viewModel.follow(person) }, enabled = !loading) { Text(if (person.following) "Following · Unfollow" else "Follow") } }
+        item { OutlinedButton({ viewModel.openChat(person) }) { Text("Message") } }
         person.listening?.let { track -> item { Text(if (track.live) "Listening now" else "Last played", style = MaterialTheme.typography.titleMedium); Text("${track.title} · ${track.artist}"); Button({ viewModel.play(track) }) { Text("Play song") } } }
         item { PreferenceRow("Influence my recommendations", "Blend ${person.displayName}'s shared music taste with yours.", person.influenceEnabled,
             !loading && person.following && person.canInfluence, { viewModel.influence(person, it) }) }
