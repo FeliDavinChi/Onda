@@ -16,6 +16,7 @@ The function uses Supabase's built-in `SUPABASE_URL` and `SUPABASE_ANON_KEY` for
 | Check | What it covers |
 | --- | --- |
 | [`tests/social_policy.sql`](tests/social_policy.sql) | Follower visibility, RLS and RPC permissions using transaction-scoped test accounts |
+| [`tests/circle_messages.sql`](tests/circle_messages.sql) | Direct-message membership, sending permissions, block behavior, retry deduplication and paging |
 | [`tests/social_defaults.sql`](tests/social_defaults.sql) | New-profile defaults and preservation of later settings changes |
 | [`ranking.test.ts`](functions/recommendations/ranking.test.ts) | Recommendation ranking in Node.js 24 |
 | [`verify-supabase.mjs`](../scripts/verify-supabase.mjs) | Live password sign-in, refresh, sign-out and the deployed function |
@@ -29,6 +30,14 @@ node --experimental-strip-types --test supabase/functions/recommendations/rankin
 ```
 
 ## Privacy and preview operations
+
+### Direct messages
+
+The messaging migrations create private storage for text messages and expose authenticated RPCs for the inbox, thread history and sending. Each RPC derives the caller from the access token. Mutual follows enable sending. A block in either direction hides history. Unfollowing disables sending while preserving history for participants.
+
+The inbox and thread endpoints return newest-first pages with an exclusive `next_before` cursor. Sending uses a client-generated UUID scoped to the sender. A retry with the same UUID, recipient and text returns the original message while the pair remains eligible to send.
+
+### Listening and recommendations
 
 - New profiles start with personalization, listening sharing and taste sharing enabled, and private session off. The defaults migration preserves saved settings. Android loads the server settings before publishing.
 - Shared listening and taste are scoped to followers. The backend collects event metadata only when settings allow it and uses a short advisory lock to make revocation atomic.
