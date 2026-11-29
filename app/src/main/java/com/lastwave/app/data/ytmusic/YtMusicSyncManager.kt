@@ -5,6 +5,8 @@ import com.lastwave.app.data.generate.distinctSongs
 import com.lastwave.app.data.generate.youtubeVideoIdOrNull
 import com.lastwave.app.data.music.InnerTubeMusicApi
 import com.lastwave.app.data.music.YtOwnedPlaylist
+import com.lastwave.app.data.playlist.LIKED_SONGS_MODE
+import com.lastwave.app.data.playlist.LIKED_SONGS_TITLE
 import com.lastwave.app.data.playlist.PlaylistRepository
 import com.lastwave.app.data.playlist.SavedPlaylist
 import java.util.concurrent.ConcurrentHashMap
@@ -160,7 +162,11 @@ class YtMusicSyncManager @Inject constructor(
                 val removedMapping = mappings.remove(orphanId)
                 val remoteId = removedMapping?.remotePlaylistId
                 removedAnyMapping = true
-                if (remoteId != null && removedMapping?.deleteRemoteWithLocal == true) {
+                // Consolidating or restoring Liked Songs can retire a local ID
+                // while its YouTube mirror still contains the user's songs.
+                if (removedMapping != null && remoteId != null &&
+                    removedMapping.deleteRemoteWithLocal && !isLikedSongsMirrorTitle(removedMapping.remoteTitle)
+                ) {
                     runCatching { innerTube.deleteRemotePlaylist(remoteId) }
                         .onFailure { Log.w(TAG, "Orphan remote delete failed ($remoteId)", it) }
                 }
@@ -215,6 +221,7 @@ class YtMusicSyncManager @Inject constructor(
 
     /** Reconciles one playlist against its remote mirror; returns unmatched track count. */
     private suspend fun reconcile(playlist: SavedPlaylist, allMappings: MutableMap<Long, YtPlaylistMapping>): Int {
+        val isLikedSongs = playlist.mode == LIKED_SONGS_MODE
         var mapping = allMappings[playlist.id]
         var remoteId = mapping?.remotePlaylistId
 
@@ -223,7 +230,7 @@ class YtMusicSyncManager @Inject constructor(
             try {
                 remote = innerTube.fetchOwnedPlaylist(remoteId)
             } catch (e: InnerTubeMusicApi.InnerTubeHttpException) {
-                if (e.responseCode == 404) {
+                if (e.responseCode == 404 && !isLikedSongs) {
                     Log.w(TAG, "Linked remote playlist $remoteId for \"${playlist.title}\" was deleted on YouTube; recreating mirror")
                     remoteId = null
                     mapping = null
@@ -236,6 +243,7 @@ class YtMusicSyncManager @Inject constructor(
         }
         var mutatedRemote = false
         if (remoteId != null && remote == null) {
+            check(!isLikedSongs) { "Could not verify the linked YouTube Music Liked Songs playlist: $remoteId" }
             // Check if remote playlist was deleted / unlinked on YouTube
             val remoteExists = innerTube.fetchPlaylist(remoteId) != null
             if (!remoteExists) {
@@ -249,6 +257,14 @@ class YtMusicSyncManager @Inject constructor(
             }
         }
         if (remoteId == null) {
+            if (isLikedSongs) {
+                // Local backups or a lost create response may leave a mirror
+                // in the account without a mapping. Avoid duplicating it or
+                // treating a same-title user playlist as app-owned.
+                check(innerTube.fetchLibraryPlaylists(requireComplete = true).none { isLikedSongsMirrorTitle(it.title) }) {
+                    "A Liked Songs playlist already exists in YouTube Music"
+                }
+            }
             remoteId = innerTube.createRemotePlaylist(playlist.title)
                 ?: throw IllegalStateException("Could not create YouTube Music playlist")
             mapping = YtPlaylistMapping(remoteId, playlist.title)
@@ -409,6 +425,14 @@ class YtMusicSyncManager @Inject constructor(
             )
         preferences.setMappings(allMappings)
         return unmatched
+    }
+
+    private fun isLikedSongsMirrorTitle(title: String): Boolean {
+        val cleanTitle = title.trim()
+        if (cleanTitle.equals(LIKED_SONGS_TITLE, ignoreCase = true)) return true
+        val base = "$LIKED_SONGS_TITLE "
+        return cleanTitle.startsWith(base, ignoreCase = true) &&
+            (cleanTitle.substring(base.length).toIntOrNull() ?: 0) >= 2
     }
 
     private companion object {

@@ -74,7 +74,6 @@ class PlaylistRepository @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val changes = _changes.asSharedFlow()
-    private val likedSongsMutex = Mutex()
     private val saveMutex = Mutex()
 
     val playlists: Flow<List<SavedPlaylist>> = flow {
@@ -113,7 +112,13 @@ class PlaylistRepository @Inject constructor(
      *  original reverses its append-ordered array before rendering). */
     suspend fun getAll(): List<SavedPlaylist> {
         return try {
-            dao.getAll().map { it.toDomain() }.sortedByDescending { it.createdAtMillis }
+            var rows = dao.getAll()
+            if (rows.count { it.mode == LIKED_SONGS_MODE } > 1) {
+                dao.mergePlaylistSnapshot(emptyList())
+                syncPublicMirrorInBackground()
+                rows = dao.getAll()
+            }
+            rows.map { it.toDomain() }.sortedByDescending { it.createdAtMillis }
         } catch (error: CancellationException) {
             throw error
         } catch (e: Exception) {
@@ -146,11 +151,17 @@ class PlaylistRepository @Inject constructor(
      * Returns the saved playlist, or the pre-existing duplicate if skipped.
      */
     suspend fun save(title: String, subtitle: String, mode: String, tracks: List<GeneratedTrack>, discoverSignature: String? = null): SavedPlaylist = saveMutex.withLock {
+        require(mode != LIKED_SONGS_MODE) { "Use ensureLikedSongs to create the built-in playlist" }
         val existing = runCatching { getAll() }.getOrDefault(emptyList())
         val playableTracks = if (mode == "custom" && tracks.isEmpty()) emptyList() else filterPlayable(tracks)
+        val baseTitle = if (title.trim().equals(LIKED_SONGS_TITLE, ignoreCase = true)) {
+            "$LIKED_SONGS_TITLE (Playlist)"
+        } else {
+            title
+        }
         existing.firstOrNull {
             it.mode == mode &&
-                it.title.equals(title, ignoreCase = true) &&
+                it.title.equals(baseTitle, ignoreCase = true) &&
                 sameOrderedTrackIdentity(it.tracks, playableTracks)
         }
             ?.let { return@withLock it }
@@ -158,11 +169,11 @@ class PlaylistRepository @Inject constructor(
         // Same title+mode but different content (double-tap generate race,
         // re-import, progressive album save): suffix instead of stacking an
         // identical-titled sibling that reads as a duplication bug.
-        var finalTitle = title
+        var finalTitle = baseTitle
         if (existing.any { it.mode == mode && it.title.equals(finalTitle, ignoreCase = true) }) {
             var counter = 2
             while (existing.any { it.mode == mode && it.title.equals(finalTitle, ignoreCase = true) }) {
-                finalTitle = "$title $counter"
+                finalTitle = "$baseTitle $counter"
                 counter++
             }
         }
@@ -342,30 +353,16 @@ class PlaylistRepository @Inject constructor(
         getAll().firstOrNull { it.mode == LIKED_SONGS_MODE }
 
     /** Creates the built-in local playlist only when it is genuinely absent. */
-    suspend fun ensureLikedSongs(): SavedPlaylist = likedSongsMutex.withLock {
-        getLikedSongs()?.let { return@withLock it }
-        getAll().firstOrNull { it.title.equals(LIKED_SONGS_TITLE, ignoreCase = true) }?.let { legacy ->
-            val entity = dao.getById(legacy.id)
-            if (entity != null) {
-                val adopted = entity.copy(
-                    title = LIKED_SONGS_TITLE,
-                    subtitle = "Songs you like in LastWave",
-                    mode = LIKED_SONGS_MODE,
-                    isPinned = true,
-                )
-                dao.upsert(adopted)
-                syncPublicMirror()
-                _changes.tryEmit(Unit)
-                return@withLock adopted.toDomain()
-            }
+    suspend fun ensureLikedSongs(): SavedPlaylist {
+        awaitStartupSync()
+        return saveMutex.withLock {
+            val rows = dao.getLikedSongsRows()
+            if (rows.size == 1) return@withLock rows.single().toDomain()
+            val liked = dao.ensureLikedSongs().toDomain()
+            syncPublicMirrorInBackground()
+            _changes.tryEmit(Unit)
+            liked
         }
-        val created = save(
-            title = LIKED_SONGS_TITLE,
-            subtitle = "Songs you like in LastWave",
-            mode = LIKED_SONGS_MODE,
-            tracks = emptyList(),
-        )
-        setPinned(created.id, true) ?: created.copy(isPinned = true)
     }
 
     /** Internal sync write: unlike normal editing, this also updates generated/imported playlists. */
@@ -402,7 +399,9 @@ class PlaylistRepository @Inject constructor(
 
     suspend fun importPublicMirror(content: String): Result<Int> {
         awaitStartupSync()
-        return publicMirror.importAndMerge(content).onSuccess { _changes.tryEmit(Unit) }
+        return saveMutex.withLock {
+            publicMirror.importAndMerge(content).onSuccess { _changes.tryEmit(Unit) }
+        }
     }
 
     suspend fun titles(): List<String> = getAll().map { it.title }

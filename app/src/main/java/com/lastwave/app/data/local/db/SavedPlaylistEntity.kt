@@ -6,6 +6,9 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import com.lastwave.app.data.playlist.LIKED_SONGS_MODE
+import com.lastwave.app.data.playlist.LIKED_SONGS_TITLE
+import com.lastwave.app.data.playlist.mergeLikedSongsRows
 
 /**
  * Port of the original's `lw_playlists` localStorage array (playlist.js's
@@ -43,6 +46,15 @@ interface SavedPlaylistDao {
     @Query("SELECT * FROM saved_playlists WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): SavedPlaylistEntity?
 
+    @Query("SELECT * FROM saved_playlists WHERE mode = '$LIKED_SONGS_MODE' ORDER BY createdAtMillis DESC, id DESC")
+    suspend fun getLikedSongsRows(): List<SavedPlaylistEntity>
+
+    @Query("SELECT * FROM saved_playlists WHERE title = '$LIKED_SONGS_TITLE' COLLATE NOCASE ORDER BY createdAtMillis DESC, id DESC LIMIT 1")
+    suspend fun getLegacyLikedSongs(): SavedPlaylistEntity?
+
+    @Query("SELECT COALESCE(MAX(id), 0) FROM saved_playlists")
+    suspend fun highestId(): Long
+
     @Upsert
     suspend fun upsert(entity: SavedPlaylistEntity)
 
@@ -74,8 +86,44 @@ interface SavedPlaylistDao {
     suspend fun clear()
 
     @Transaction
+    suspend fun ensureLikedSongs(): SavedPlaylistEntity {
+        mergePlaylistSnapshot(emptyList())?.let { return it }
+        val now = System.currentTimeMillis()
+        val legacy = getLegacyLikedSongs()
+        val created = SavedPlaylistEntity(
+            id = legacy?.id ?: maxOf(now, highestId() + 1),
+            title = LIKED_SONGS_TITLE,
+            subtitle = "Songs you like in Onda",
+            mode = LIKED_SONGS_MODE,
+            tracksJson = legacy?.tracksJson ?: "[]",
+            createdAtMillis = legacy?.createdAtMillis ?: now,
+            customCoverUri = legacy?.customCoverUri,
+            isPinned = true,
+        )
+        upsert(created)
+        return created
+    }
+
+    @Transaction
+    suspend fun mergePlaylistSnapshot(entities: List<SavedPlaylistEntity>): SavedPlaylistEntity? {
+        val localLikes = getLikedSongsRows()
+        val (importedLikes, otherPlaylists) = entities.partition { it.mode == LIKED_SONGS_MODE }
+        val protectedIds = (localLikes + importedLikes).mapTo(mutableSetOf()) { it.id }
+        require(otherPlaylists.none { it.id in protectedIds }) { "Conflicting playlist IDs in backup" }
+        val liked = mergeLikedSongsRows(localLikes, importedLikes)
+        if (otherPlaylists.isNotEmpty()) upsertAll(otherPlaylists)
+        if (liked != null) {
+            val current = getById(liked.id)
+            require(current == null || current.mode == LIKED_SONGS_MODE) { "Conflicting Liked Songs ID in backup" }
+            if (liked != current) upsert(liked)
+            localLikes.filter { it.id != liked.id }.forEach { deleteById(it.id) }
+        }
+        return liked
+    }
+
+    @Transaction
     suspend fun replaceAll(entities: List<SavedPlaylistEntity>) {
         clear()
-        upsertAll(entities)
+        mergePlaylistSnapshot(entities)
     }
 }

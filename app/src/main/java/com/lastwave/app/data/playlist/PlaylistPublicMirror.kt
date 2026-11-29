@@ -54,7 +54,13 @@ class PlaylistPublicMirror @Inject constructor(
     suspend fun restoreIfDatabaseEmpty(): Int = mutex.withLock {
         val local = dao.getAll()
         if (local.isNotEmpty()) {
-            return@withLock 0
+            val copies = local.count { it.mode == LIKED_SONGS_MODE }
+            if (copies <= 1) return@withLock 0
+            dao.mergePlaylistSnapshot(emptyList())
+            writeLocked(dao.getAll()).onFailure { error ->
+                Log.e(TAG, "Could not refresh recovered playlist JSON", error)
+            }
+            return@withLock copies - 1
         }
 
         val primaryRead = fileExportHelper.readPublicPlaylistMirror()
@@ -76,7 +82,7 @@ class PlaylistPublicMirror @Inject constructor(
             return@withLock 0
         }
 
-        dao.upsertAll(mirror.playlists.map { it.toEntity() })
+        dao.mergePlaylistSnapshot(mirror.playlists.map { it.toEntity() })
         mirror.playlists.size
     }
 
@@ -88,7 +94,7 @@ class PlaylistPublicMirror @Inject constructor(
         val mirror = decode(content)
             ?: return@withLock Result.failure(IllegalArgumentException("Invalid LastWave playlist JSON"))
         try {
-            dao.upsertAll(mirror.playlists.map { it.toEntity() })
+            dao.mergePlaylistSnapshot(mirror.playlists.map { it.toEntity() })
             writeLocked(dao.getAll()).onFailure { error ->
                 Log.e(TAG, "Imported playlists but couldn't refresh public JSON", error)
             }

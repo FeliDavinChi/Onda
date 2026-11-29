@@ -572,7 +572,7 @@ class InnerTubeMusicApi @Inject constructor(
     }
 
     /** The account's own library playlists (FEmusic_liked_playlists). */
-    suspend fun fetchLibraryPlaylists(): List<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
+    suspend fun fetchLibraryPlaylists(requireComplete: Boolean = false): List<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
         val config = getWebConfig()
         // Let the initial request failure propagate. Treating a network/auth
         // failure as a real empty library made valid playlists flash away.
@@ -592,7 +592,7 @@ class InnerTubeMusicApi @Inject constructor(
         var token = genericContinuationToken(root)
         var page = 0
         while (!token.isNullOrBlank() && page < 20) {
-            val nextPage = runCatching {
+            val nextPage = try {
                 post(
                     url = "$MUSIC_API/browse?key=${config.apiKey}&prettyPrint=false",
                     body = buildJsonObject {
@@ -605,11 +605,17 @@ class InnerTubeMusicApi @Inject constructor(
                     userAgent = WEB_USER_AGENT,
                     authenticated = true,
                 )
-            }.getOrNull() ?: break
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requireComplete) throw e
+                break
+            }
             summaries += parsePlaylistRenderers(nextPage)
             token = genericContinuationToken(nextPage)
             page++
         }
+        check(!requireComplete || token.isNullOrBlank()) { "Could not read the complete YouTube Music library" }
         summaries.distinctBy { it.id }.filter { it.id.isNotBlank() }
     }
 
