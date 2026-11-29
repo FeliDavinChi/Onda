@@ -13,7 +13,7 @@ Current status: Phase 0 documents are created; the first Phase 1 foundation incr
 | 4 | Library likes/playlists/history/offline cache | Ordering/retry/idempotency/migration tests; account partitioning |
 | 5 | Supabase email auth, optional Google, username/profile/onboarding | Session/refresh/logout/deep-link flows verified; no secret keys; server auth/schema tests |
 | 6 | Spotify-referenced follows/block/privacy/activity/throttled now-playing | RLS visibility matrix; sharing/taste on for new profiles with owner controls; hide activity independently of follow/chat; privacy revocation/cache purge; presence expiry |
-| 7 | One-to-one messages/outbox/Realtime/typing/reads/cursor pagination | Outsider/forged membership tests; reconnect/dedup/retry/order/device checks |
+| 7 | One-to-one text messages, inbox, retries and cursor pagination. Realtime, persistent outbox, typing and read receipts are follow-up work | Outsider and block tests, reconnect/dedup/retry/order checks and [two-device verification](docs/CIRCLE_MESSAGES.md) |
 | 8 | Typed music attachments/internal share/external chooser | Play from conversation uses the sole player; expired/missing attachments; polished accessible cards |
 | 9 | Versioned signals/taste/hybrid/diversity/exploration/explanations; explicit per-person shared-taste influence | No influence from following alone; source permission and receiver selection; bounded total social weight; deterministic ranking/privacy/event tests; reset/opt-out/revocation; preserve own listening evidence |
 | 10 | Lyrics/palette cache/glass refinement/transitions/haptics | Contrast/font/TalkBack/reduced effects/frame measurements |

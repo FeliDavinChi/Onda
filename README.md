@@ -23,6 +23,7 @@ Run `Get-FileHash .\Onda-Circle-0.2.2.apk -Algorithm SHA256` in PowerShell, or `
 ## Onda Circle
 
 - **Follow friends.** See listening activity that people you follow have chosen to share.
+- **Message friends.** Development builds support one-to-one text conversations between mutual followers. [Circle messages](docs/CIRCLE_MESSAGES.md)
 - **Blend tastes.** Choose whose shared taste should inform your recommendations. Following someone leaves this choice off.
 - **Control sharing.** Use Account to manage personalization, listening activity, taste sharing, private sessions and blocked accounts. New profiles start with personalization, listening sharing and taste sharing on, and private session off.
 
